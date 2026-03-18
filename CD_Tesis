@@ -1,0 +1,487 @@
+library(MASS)
+# funciones necesarias
+{
+Crea_PO <- function(B,R){
+  
+  # Crea todas las combinaciones posibles entre los elementos de B y R
+  # rep(B, each = length(R)) repite cada elemento de B tantas veces como
+  # elementos tenga R
+  # rep(R, length(B)) repite el vector R completo tantas veces como
+  # elementos tenga B
+  # paste(..., sep=":") concatena cada par B:R usando ":" como separador
+  
+  H <- paste(rep(B,each=length(R)),rep(R,length(B)),sep=":")
+  return(list(B=B,R=R,H=H))
+}
+Gr_Grinv.functionMoore.Penrose <- function (PO,GB,GR,Lambda,...){
+    # PO es una lista con 3 componentes,  PO$B un vector 
+    # con los nombres de las lineas B de la población objetivo
+    # PO$R un vector con los nombres de las lineas R y PO$H lista con los nombres 
+    # de los híbridos formados por B y R,
+    # Lambda vector de 3 coordendas con los vaores de varE/VarB, varE/VarR,varE/VarH
+    NBO <- length(PO$B)
+    NRO <- length(PO$R)
+    NPO <- NBO*NRO
+    NuO <- NBO+NRO+NPO
+    GHO <- GB%x%GR # matriz de covarianzas de los efectos genéticos de los híbridos
+    rownames(GHO ) <- colnames(GHO ) <- PO$H
+    GB.inv <- ginv(GB) # inversa de Moore-Penrose de la matriz de varianzas 
+    # y Covarianzas de los efectos de la ACG de la líneas B
+    GR.inv <- ginv(GR) # inversa de Moore-Penrose de la matriz de varianzas 
+    # y Covarianzas de los efectos de la ACG de la líneas B
+    GHO.inv <-GB.inv%x%GR.inv # inversa de Moore-Penrose de la matriz de varianzas 
+    # y Covarianzas de los efectos de la ACE
+    Gr <- matrix(0,nrow=NuO,ncol=NuO) # matriz en bloques de varianzas y covarianzas de los efectos aleatorios genéticos del modelo de predicción
+    # construcion de las matrices de presición y su inversa (Gr y Gr invversa)
+    GBr<- (1/Lambda[[1]])*GB
+    Gr[1:NBO,1:NBO] <- GBr
+    GRr<- (1/Lambda[[2]])*GR
+    Gr[(NBO+1):(NBO+NRO),(NBO+1):(NBO+NRO)] <- GRr
+    GHOr <- (1/Lambda[[3]])*GHO
+    Gr[(NBO+NRO+1):(NuO),(NBO+NRO+1):(NuO)] <- GHOr
+    colnames(Gr) <- rownames(Gr) <- c(PO$B,PO$R,PO$H) 
+    GBr.inv <- Lambda[[1]]*GB.inv
+    GRr.inv <- Lambda[[2]]*GR.inv
+    GHOr.inv <- Lambda[[3]]*GHO.inv
+    Gr.inv <- matrix(0,nrow=NuO,ncol=NuO)
+    Gr.inv[1:NBO,1:NBO] <- GBr.inv
+    Gr.inv[(NBO+1):(NBO+NRO),(NBO+1):(NBO+NRO)] <- GRr.inv
+    Gr.inv[(NBO+NRO+1):(NuO),(NBO+NRO+1):(NuO)] <- GHOr.inv
+    colnames(Gr.inv) <- rownames(Gr.inv) <- c(PO$B,PO$R,PO$H) 
+    return(list(Gr=Gr, Gr.inv=Gr.inv))
+}
+
+#Genera la matriz de contraste de ciertos efectos aleatorios a la media de todos los efectos. 
+cont.u.vs.media <- function(uc,up,...){
+    unos <- as.numeric(uc%in%up)
+    Sphi <- diag(unos)- (1/sum(unos))*(t(unos)%x%unos)
+    Sphi.r <- Sphi[as.logical(unos),]
+    return(list(Sphi=Sphi,Sphi.r=Sphi.r))
+}
+
+
+# basados en una poblacion objetivo de hibridos y una población de entrenamiento, separa
+# lo s hibridos según sea the tipo H0, H1 o H2.
+Separa.H <- function(SO,SE,...){
+  basu <- matrix(unlist(strsplit(SO,":")),byrow=TRUE,ncol=2)
+  PO <- list(B=unique(basu[,1]),R=unique(basu[,2]),H=SO)
+  basu2 <- matrix(unlist(strsplit(SE,":")),byrow=TRUE,ncol=2)
+  PE <- list(B=unique(basu2[,1]),R=unique(basu2[,2]),H=SE)
+  B0 <- PO$B[!PO$B%in%PE$B]
+  R0 <- PO$R[!PO$R%in%PE$R]
+  if(any(length(B0)==0,length(R0)==0)){
+    PH0 <- list(B=c(),R=c(),H=c())
+    if((length(B0)==0)&(length(R0)==0)){
+      PH1 <- list(B=c(),R=c(),H=c())
+    }else{if(length(B0)!=0){PH1 <- Crea_PO(B0,PO$R)
+    
+    }else{PH1 <- Crea_PO(PO$B,R0)}}
+  }else{
+    
+    PH0 <-  Crea_PO(B0,R0)      
+    PH1a <- Crea_PO(PO$B[!PO$B%in%PE$B],PE$R)
+    PH1b <- Crea_PO(PE$B,PO$R[!PO$R%in%PE$R])
+    PH1 <- list(B=c(PH1a$B,PH1b$B),
+                R=c(PH1a$R,PH1b$R),
+                H=c(PH1a$H,PH1b$H))
+  }
+  SH2a <- Crea_PO(PE$B,PE$R)$H
+  SH2b <- SH2a[!SH2a%in%PE$H]
+  if(length(SH2b)==0){PH2 <- list(B=c(),R=c(),H=c())
+  }else{
+    basu3 <- matrix(unlist(strsplit(SH2b,":")),byrow=TRUE,ncol=2)
+    PH2=list(B=unique(basu3[,1]),R=unique(basu3[,2]),H=SH2b)
+  }
+  return(list(PH0=PH0,PH1=PH1,PH2=PH2,PHE=PE))
+}
+
+# Genera una lista ordenada de los hibridos clasificados segun tipo H0, H1, H2 o TS (poblacion de entrenamiento)
+clasificaH <- function(L){
+  TypeH <- data.frame(
+  H =c(L[[1]]$H,L[[2]]$H,L[[3]]$H,L[[4]]$H),
+  TypeH =(rep(c("H0","H1","H2","TS"),times=c(length(L[[1]]$H),length(L[[2]]$H),length(L[[3]]$H),length(L[[4]]$H))))
+  )
+}
+
+
+#construye las poblaciones de entrenamiento según los 10 diseños presentados en el capítulo 3 de la tesis.
+Diseno_PE <- function(PO,d,nB=9,nR=10){
+  if(d==1){
+    B0 <- sample(PO$B,nB)
+    R0 <- sample(PO$R,nR)
+    PE <- Crea_PO(B0,R0)
+    
+  }
+  if(d==2){
+    B <- sample(PO$B,15)
+    R <- sample(PO$R,18)
+    H <- NULL
+    
+    for(s in 1:3){
+      H <- c(H,Crea_PO(B[(1+(s-1)*5):(s*5)],R[(1+(s-1)*6):((1+(s-1)*6)+5)])
+             $H)
+      
+    }
+    PE <- list(B=B,R=R,H=H)
+  }
+  if(d==3){
+    B0 <- sample(PO$B,15)
+    R0 <-  sample(PO$R,15)
+    R0ext <- c(R0,R0)
+    Hint <- Bint <- Rint <-  NULL
+    for (s in 1:5){
+      Pint <- Crea_PO(B0[(1+(s-1)*3):(s*3)],R0ext[(1+(s-1)*3):((1+(s-1)*3)+5)])
+      Hint <-c(Hint,Pint$H)
+      Bint <-c(Bint,Pint$B)
+      Rint <-c(Rint,Pint$R)
+    }
+    PE <- list(B=unique(Bint),R=unique(Rint),H=Hint)
+  }
+  if(d==4){
+    B <- sample(PO$B,length(PO$B))
+    R <- sample(PO$R,length(PO$R))
+    Rext <- c(R,R)
+    H <- NULL
+    for(s in 1:15){
+      H <- c(H,paste(B[s],Rext[s:(s+5)],sep=":"))
+    }
+    PE <- list(B=B,R=R,H=H)
+  }
+  if(d==5){
+    TS <- sample(PO$H,nB*nR)
+    basu <- matrix(unlist(strsplit(TS,":")),byrow=TRUE,ncol=2)
+    PE <- list(B=unique(basu[,1]),R=unique(basu[,2]),H=TS)
+  }
+  if(d==6){
+    B0 <- sample(PO$B,length(PO$B))
+    R0 <-  sample(PO$R,length(PO$R))
+    H <- NULL
+    for(s in 1:10){
+      H <- c(H,Crea_PO(B0[(1+(s-1)*3):(3*s)],R0[(1+(s-1)*3):(3*s)])$H)
+    }
+    PE <- list(B=B0,R=R0,H=H)
+  }
+  if(d==7){
+    B <- sample(PO$B,length(PO$B),replace=FALSE)
+    R <- sample(PO$R,length(PO$R),replace=FALSE)
+    Rext <- c(R,R)
+    n. <- length(R)
+    H <- NULL
+    for(s in 1:30){
+      H <- c(H,paste(B[s],Rext[s:(s+2)],sep=":"))
+    }
+    PE <- list(B=B,R=R,H=H)
+  }
+  if(d==8){
+    B <- sample(PO$B,30)
+    R <- sample(PO$R,30)
+    H <- NULL
+    for(s in 1:30){
+      H <- c(H,c(
+        paste(B[s],R[1],sep=":"),
+        paste(B[1],R[s],sep=":"),
+        paste(B[s],R[s],sep=":")))
+    }
+    H <-c(H,c(
+      paste(B[2],R[3],sep=":"),
+      paste(B[3],R[2],sep=":")))
+    H <- unique (H)
+    PE <- list(B=B,R=R,H=H)
+  }
+  if(d==9){
+    B <- sample(PO$B,length(PO$B))
+    R <- sample(PO$R,3)
+    H <- NULL
+    for(s in 1:3){
+      H <- c(H,paste(B,R[s],sep=":"))
+    }
+    PE <- list(B=B,R=R,H=H)
+  }
+  if(d==10){
+    B <- sample(PO$B,length(PO$B))
+    R <- sample(PO$R,length(PO$R))
+    H <- NULL
+    for(s in 1:2){
+      H <- c(H,paste(B,R[s],sep=":"))
+    }
+    H <- c(H,paste(B[1],R,sep=":"))
+    H <- c(H,paste(B[2],R[3],sep=":"))
+    H <- c(H,paste(B[3],R[4],sep=":"))
+    H <- unique(H)
+    PE <- list(B=B,R=R,H=H)
+  }
+  return(PE)}
+
+# consuye la martriz Lr necesaria para el calculo de los índice de presición
+matrices_Diseno_POc <- function(PO,PE,ZE,Grs,X,n){
+  
+  PHs <- Separa.H(PO$H,PE$H)
+  NTS <- length(PE$H)
+  N <- n*NTS
+  #Matriz ZE "expandida" por repeticiones
+  ZEphen <- ZE[rep(PE$H,n),,drop=FALSE]
+  rownames(ZEphen) <- paste0(rep(PE$H,n),rep(paste0("r",1:n),each=length(PE$H)))
+  
+  M3 <- diag(n*NTS)-ZEphen %*%solve(crossprod(ZEphen)+Grs$Gr.inv,t(ZEphen))
+  M4 <- M3-M3%*%X%*%solve(t(X)%*%M3%*%X)%*%t(X)%*%M3
+  Lr <- Grs$Gr %*%t(ZEphen)%*%M4%*%ZEphen%*%Grs$Gr
+  return(list(Lr=Lr,PHs=PH,PO=PO))
+}
+# calcula la matriz de similitud de van Raden 1 (presentada en el capítulo 1 de la Tesis)
+SG <- function(SNP,...){
+  XXt <- tcrossprod(scale(SNP,center=TRUE,scale=FALSE))
+  pk <- colMeans(SNP)/2
+  MAF <- ifelse(pk<0.5,pk,1-pk)
+  SNP.F <- SNP[,MAF>=0.05]
+  varTotal <- 2*sum(MAF*(1-MAF))
+  GS <- (1/varTotal )*XXt
+  return(list(GS=GS,nsnp=sum(MAF>=0.05)))
+}
+
+
+# calcula el valor hat(ra) según la definición del capítulo 3 de la tesis
+ra.hat_H <- function(H,PS,Gr,Lr,W,...){
+  Sphi <- cont.u.vs.media(H,PS)
+  SphiW <- Sphi$Sphi%*%W
+  rahat <- sqrt(sum(diag(SphiW%*%Lr%*%t(W)))/
+                  sum(diag(SphiW%*%Gr%*%t(W))))
+  return(rahat)
+}
+# calcula el valor ratilde según la definición del capítulo 3 de la tesis
+ratilde.FUN <- function (PO,PP,Gr,Lr,Lambda,...){  
+  uc <- c(PO$B,PO$R,PO$H)
+  rahatB <- ra.hat_u(uc,PP$B,Gr,Lr)
+  rahatR <- ra.hat_u(uc,PP$R,Gr,Lr)
+  rahatH <- ra.hat_u(uc,PP$H,Gr,Lr)
+  tau <- (1/Lambda)/sum(1/Lambda)
+  ratilde <- sqrt(tau[1]*rahatB^2 + tau[2]*rahatR^2+tau[3]*rahatH^2)
+  return(list(ratilde=ratilde,rahatB=rahatB,rahatR=rahatR,rahatH=rahatH))
+}
+
+#Calcula los valores CD para cadá hibrido en la Población objetivo, usando 
+# las matrices Gr Lr y Sphi definidas en el capítulo 3 de la Tesis
+CD.FUN <- function (PO,PE,Gr,Lr,c_H,...){
+  CD_Num <- t(c_H)%*%Lr%*%c_H
+  CD_Den <- t(c_H)%*%Gr%*%c_H
+  CD <- diag(CD_Num)/diag(CD_Den)
+  return(CD)
+}
+
+#Extiende las matrices de incidencia según el número de repticiones de los hibridos fenotipados
+MatrizXyM <- function(NTS,n,...){
+  Ident <- diag(n*NTS)
+  X <- X<-rep(1,n*NTS)
+  M <- Ident-(X%*%solve(t(X)%*%X) %*% t(X) )
+  return(list(X=X,M=M))
+}
+}
+
+##############################
+# Data required
+##########################
+load("Lambdas.RData") # aquí se carga un data.frame con los lambda B, 
+# lambda R y lambda H para cada uno de lose escenarios estudiados.
+
+load("Poblaciones_mapa_corregido.Rdata") # carga los nombres de la lineas B y R que componen 
+# cada una de las 4 poblacione simuladas
+
+load("paraLDDecay_mapacorregido.RData") # carga la informacion genética de todas las lineas 
+# lineas en las filas, SNP en las columnas.
+
+
+Pob <- list(Crea_PO(PO1$Line[PO1$HG=="B"],PO1$Line[PO1$HG=="R"]),
+           Crea_PO(PO2$Line[PO2$HG=="B"],PO2$Line[PO2$HG=="R"]),
+           Crea_PO(PO3$Line[PO3$HG=="B"],PO3$Line[PO3$HG=="R"]),
+           Crea_PO(PO4$Line[PO4$HG=="B"],PO4$Line[PO4$HG=="R"]))
+           
+
+for(p in 1:4){
+#esta es la poblacion objetivo a predecir
+PO <- Pob[[p]] 
+GB <- SG(SNP_B[PO$B,]) # similitud en B
+GR <- SG(SNP_R[PO$R,])# similitud en R
+NBO <- length(PO$B)
+NRO <- length(PO$R)
+NPO <- NBO*NRO
+NuO <- NBO+NRO+NPO
+ZB <- diag(NBO)%x%matrix(1,nrow=NRO,ncol=1) #matriz de incidencia de las ACG de las líneas B
+ZR <- matrix(1,nrow=NBO,ncol=1)%x%diag(NRO) #matriz de incidencia de las ACG de las líneas R
+ZH <- diag(NPO)#matriz de incidencia de las ACE
+rownames(ZB) <- rownames(ZR) <- rownames(ZH) <- PO$H
+ZE <- cbind(ZB,ZR,ZH) # matriz de incidencia de los efectos genéticos aleatorios
+colnames(ZE) <- c(PO$B,PO$R,PO$H)
+for(d in 1:10){ # este ciclo recorre los 10 diseños de PE
+
+for (n in c(3,6,9)){ # este ciclo cambia la cantidad de repeticiones a campo de la PE
+for(k in 1:20){ #Cada combinación anterior se repite 10 veces
+PE <-  Diseno_PE (PO,d)
+PH <- Separa.H(PO$H,PE$H)
+TypeH <- clasificaH(PH)
+NTS <- length(PE$H)
+
+
+#inicializo los contrastes 
+T0.contH1 <- c_H.contH1 <- 
+  T0.contH2 <- c_H.contH2 <-
+  T0.contH0 <- c_H.contH0 <- NULL
+
+PPH0 <- PH$PH0 # separo los hibrídos H0 generados por el diseño
+
+if(length(PPH0$H)>0){# si hay hibridos H0
+  T0.indvH0 <- ZE[PPH0$H,] # tomo las filas de la matriz ZE correspondientes a dichos híbridos
+  T0.contH0 <- cont.u.vs.media(PO$H,PPH0$H)$Sphi.r # calculo la matriz Sphi para el contraste 
+                                                  #de cada híbrido H0 a la media de los híbridos
+  if(length(PPH0$H)>1){ # si hay mas de un H0 pone nombres y calcula la patriz de contraste 
+    rownames(T0.contH0) <- rownames(T0.indvH0) <- PPH0$H
+    colnames(T0.contH0) <- PO$H
+    c_H.contH0 <- T0.contH0%*%ZE
+  } else {
+    if(length(PPH0$H)==1){# si sólo hay un H0 realiza la misma cuenta que antes pero con los formatos adecuados.
+      T0.contH0<-matrix(T0.contH0,nrow=1)
+      T0.indvH0 <-matrix(T0.indvH0,nrow=1)
+      rownames(T0.contH0) <- rownames(T0.indvH0) <-PPH0$H
+      colnames(T0.indvH0) <-  c(PO$B,PO$R,PO$H)
+      c_H.contH0 <- T0.contH0%*%ZE
+    }
+  }
+}
+
+ #Repite los pasos anteriores pero para los híbridos H1
+PPH1 <- PH$PH1
+if(length(PPH1$H)>0){
+  T0.indvH1 <- ZE[PPH1$H,]
+  T0.contH1 <- cont.u.vs.media(PO$H,PPH1$H)$Sphi.r
+  if(length(PPH1$H)>1){
+    rownames(T0.contH1) <- PPH1$H
+    colnames(T0.contH1) <- PO$H
+    c_H.contH1 <- T0.contH1%*%ZE
+  } else {
+  if(length(PPH1$H)==1){
+  T0.contH1<-matrix(T0.contH1,nrow=1)
+  T0.indvH1 <-matrix(T0.indvH1,nrow=1)
+  rownames(T0.contH1) <- rownames(T0.indvH1) <-PPH1$H
+  colnames(T0.indvH1) <-  c(PO$B,PO$R,PO$H)
+  c_H.contH1 <- T0.contH1%*%ZE
+  }
+  }
+
+}
+
+#Repite los pasos anteriores pero para los híbridos H2
+PPH2 <- PH$PH2
+if(length(PPH2$H)>0){
+  T0.indvH2 <- ZE[PPH2$H,]
+  T0.contH2 <- cont.u.vs.media(PO$H,PPH2$H)$Sphi.r
+  if(length(PPH2$H)>1){
+    rownames(T0.contH2) <- PPH2$H
+    colnames(T0.contH2) <- PO$H
+    c_H.contH2 <- T0.contH2%*%ZE
+    } else {
+    if(length(PPH2$H)==1){
+      T0.contH2<-matrix(T0.contH2,nrow=1)
+      T0.indvH2 <-matrix(T0.indvH2,nrow=1)
+      rownames(T0.contH2) <- PPH2$H
+      colnames(T0.indvH2) <-  c(PO$B,PO$R,PO$H)
+      c_H.contH2 <- T0.contH2%*%ZE
+    }
+  }
+  
+}
+
+#Repite los pasos anteriores pero para los híbridos en TS
+T0.indvPE <- ZE[PE$H,]
+T0.contPE <- cont.u.vs.media(PO$H,PE$H)$Sphi.r
+rownames(T0.contPE) <- PE$H
+colnames(T0.contPE) <- PO$H 
+c_H.contPE <- T0.contPE%*%ZE
+
+#Repite los pasos anteriores pero para todos los híbridos en PO
+T0.indvPO <- ZE[PO$H,]
+T0.contPO <- cont.u.vs.media(PO$H,PO$H)$Sphi.r
+rownames(T0.contPO) <- PO$H
+colnames(T0.contPO) <- PO$H 
+c_H.contPO <- t(T0.contPO%*%ZE)
+
+#Construye las  matrices de incidencia de efectos fijos y aleatorios del modelo de predicción
+
+XyM <- MatrizXyM(NTS,n)
+X<-XyM$X
+M<-XyM$M
+
+# en el modelo y=XBeta+ZBuB+ZRuR+ZHuH + E
+# u= Z1uB+Z2uR+uH
+#ZE= [ ZB | ZR| ZH]
+# var(u) = ZE A1 ZEt
+ZEphen <- ZE[PE$H,]
+
+#####################P3
+# Escenarios 
+for(e in c(1:18) ){
+ Lambda <-Lambdas[e,2:4] 
+ 
+ Grs <- Gr_Grinv.functionMoore.Penrose(PO,GB$GS,GR$GS,Lambda)
+  MCD <- matrices_Diseno_POc(PO,PE,ZE,Grs,X,n)
+ Lr <- MCD$Lr
+
+ 
+ #inicializo todos los resultados
+ CD.PS.indvH0 <- CD.PS.contH0 <-ra.hatH0 <- ra.tildeH0 <- NULL
+ CD.PS.indvH1 <- CD.PS.contH1 <-ra.hatH1 <- ra.tildeH1 <- NULL
+ CD.PS.indvH2 <- CD.PS.contH2 <-ra.hatH2 <- ra.tildeH2 <- NULL
+ CD.PS.indvTS <- CD.PS.contTS <-ra.hatTS <- ra.tildeTS <- NULL
+ CD.PS.indvPO <- CD.PS.contPO <-ra.hatindvPO <- ra.tildeindvPO <- NULL
+ 
+ 
+ # para H0
+ if(length(PPH0$H)>0){
+ CD.PS.indvH0 <- CD.FUN(PO,PE, Grs$Gr,Lr,t(T0.indvH0))
+ CD.PS.contH0 <- CD.FUN(PO,PE, Grs$Gr,Lr,t(c_H.contH0))
+ ra.hatH0 <- ra.hat_H(PO$H,PPH0$H,Grs$Gr,Lr,ZE)
+ ra.tildeH0 <- ratilde.FUN(PO,PPH0, Grs$Gr,Lr,Lambda)[[1]][[1]]
+ }
+ # para H1
+ if(length(PPH1$H)>0){
+   CD.PS.indvH1 <- CD.FUN(PO,PE, Grs$Gr,Lr,t(T0.indvH1))
+   CD.PS.contH1 <- CD.FUN(PO,PE, Grs$Gr,Lr,t(c_H.contH1))
+   ra.hatH1 <- ra.hat_H(PO$H,PPH1$H,Grs$Gr,Lr,ZE)
+   ra.tildeH1 <- ratilde.FUN(PO,PPH1, Grs$Gr,Lr,Lambda)[[1]][[1]]
+ }
+ # para H2
+ if(length(PPH2$H)>0){
+   CD.PS.indvH2 <- CD.FUN(PO,PE, Grs$Gr,Lr,t(T0.indvH2))
+   CD.PS.contH2 <- CD.FUN(PO,PE, Grs$Gr,Lr,t(c_H.contH2))
+   ra.hatH2 <- ra.hat_H(PO$H,PPH2$H,Grs$Gr,Lr,ZE)
+   ra.tildeH2 <- ratilde.FUN(PO,PPH2, Grs$Gr,Lr,Lambda)[[1]][[1]]
+ }
+ # para TS
+ 
+   CD.PS.indvTS <- CD.FUN(PO,PE, Grs$Gr,Lr,t(T0.indvPE))
+   CD.PS.contTS <- CD.FUN(PO,PE, Grs$Gr,Lr,t(c_H.contPE))
+   ra.hatTS <- ra.hat_H(PO$H,PE$H,Grs$Gr,Lr,ZE)
+   ra.tildeTS <- ratilde.FUN(PO,PE, Grs$Gr,Lr,Lambda)[[1]][[1]]
+
+    # para caucular el CD de cada híbrido no el contraste a la media (#no se uso en la tesis)
+
+   c_H.indvPO <- t(T0.indvPO)
+  
+   # # hacer un archivo que acumule todo los escenarios...
+   # #(PO,PE,Gr,Lr,c_H,W,...)
+   
+   CD.PS.indvPO <- CD.FUN(PO,PE, Grs$Gr,Lr,c_H.indvPO )
+   CD.PS.contPO <- CD.FUN(PO,PE, Grs$Gr,Lr,c_H.contPO) # estos son los  valores  analizados en la Tesis
+   ra.hatindvPO <- ra.hat_H(PO$H,PO$H,Grs$Gr,Lr,ZE)
+   ra.tildeindvPO <- ratilde.FUN(PO,PO, Grs$Gr,Lr,Lambda)[[1]][[1]]
+ 
+
+ save(list=c("ra.tildeH2","ra.hatH2","CD.PS.contH2","CD.PS.indvH2",
+             "ra.tildeH1","ra.hatH1","CD.PS.contH1","CD.PS.indvH1",
+             "ra.tildeH0","ra.hatH0","CD.PS.contH0","CD.PS.indvH0",
+             "ra.tildeTS","ra.hatTS","CD.PS.contTS","CD.PS.indvTS",
+             "ra.tildeindvPO","ra.hatindvPO","CD.PS.contPO","CD.PS.indvPO","TypeH"),
+      file= paste0("Salida_Pob_",p, "_TS",d,"_",Lambdas[e,1],"_run",k,"n_",n, ".RData") )
+ print(paste0("Salida_Pob_",p, "_TS",d,"_",Lambdas[e,1],"_run",k,"n_",n))
+}
+}
+}
+}
+}
